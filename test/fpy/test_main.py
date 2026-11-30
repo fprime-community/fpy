@@ -406,7 +406,8 @@ def test_compile_main_source_map_lists_unused_functions(tmp_path):
     )
 
     source_map = json.loads(map_path.read_text())
-    assert source_map["unused"] == [{"file": str(input_path), "line": 2}]
+    unused = {(e["file"], e["line"]) for e in source_map["unused"]}
+    assert unused == {(str(input_path), 2)}
 
 
 def test_compile_main_source_map_requires_fpybin(tmp_path, capsys):

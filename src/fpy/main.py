@@ -31,7 +31,6 @@ from fpy.compiler import (
     text_to_ast,
     analysis_to_fpybc_directives,
     fpybin_source_map,
-    unused_function_directives,
 )
 from fpy.state import CompileState, get_base_compile_state
 from fpy.symbols import CommandSymbol, Symbol
@@ -353,9 +352,7 @@ def compile_main(args: list[str] = None):
             sys.exit(1)
         output_path.write_bytes(output_bytes)
         if parsed_args.source_map is not None:
-            source_map = fpybin_source_map(
-                output, crc, unused_function_directives(state)
-            )
+            source_map = fpybin_source_map(state, output, crc)
             parsed_args.source_map.write_text(json.dumps(source_map, indent=2) + "\n")
         print(
             f"{output_path}\nCRC {hex(crc)} size {human_readable_size(len(output_bytes))}"

@@ -356,15 +356,6 @@ def analysis_to_fpybc_directives(
     return ir, state.this_seq_arg_specs
 
 
-def unused_function_directives(state: CompileState) -> list[Directive]:
-    """Return the directives of the functions nothing calls. The program
-    leaves these functions out; use the directives only to find the source
-    lines they come from. Call after analysis_to_fpybc_directives."""
-    unused = GenerateUnusedFunctions()
-    unused.run(state.root_block, state)
-    return unused.directives
-
-
 def _source_location(directive: Directive) -> dict | None:
     """Return the file and 1-based line of the statement that produced the
     directive, or None if it was not produced by a statement in a file."""
@@ -378,34 +369,28 @@ def _source_location(directive: Directive) -> dict | None:
 
 
 def fpybin_source_map(
-    directives: list[Directive], crc: int, unused: list[Directive] = ()
+    state: CompileState, directives: list[Directive], crc: int
 ) -> dict:
     """Describe where in the source each directive of an fpybin came from, as a
-    JSON-serializable object.
+    JSON-serializable object. Call after analysis_to_fpybc_directives.
 
     `crc` is the fpybin's CRC, so a map can be matched to the binary it
     describes. `directives` holds one entry per directive, in order: the file
     and 1-based line of the statement that produced it, or None if it was not
     produced by a statement in a file (e.g. one a block generates for itself,
-    such as the main sequence's frame allocation and exit).
-
-    The fpybin leaves out functions nothing calls. Pass their directives, from
-    unused_function_directives, as `unused`, and the map lists the file and
-    line of each under `unused`, once each and sorted.
+    such as the main sequence's frame allocation and exit). `unused` is the
+    same, without the None entries, for the code of functions nothing calls,
+    which the fpybin leaves out.
 
     File paths are as the compiler recorded them; relative paths are relative
     to the compiler's working directory."""
-    unused_locations = {
-        (loc["file"], loc["line"])
-        for loc in map(_source_location, unused)
-        if loc is not None
-    }
+    unused = GenerateUnusedFunctions()
+    unused.run(state.root_block, state)
+    unused_locations = map(_source_location, unused.directives)
     return {
         "crc": crc,
         "directives": [_source_location(d) for d in directives],
-        "unused": [
-            {"file": file, "line": line} for file, line in sorted(unused_locations)
-        ],
+        "unused": [loc for loc in unused_locations if loc is not None],
     }
 
 
@@ -452,11 +437,7 @@ def compile_to_fpybin(
     output_bytes, crc = serialize_directives(
         directives, arg_specs, max_directive_size=state.max_directive_size
     )
-    return FpybinCompile(
-        output_bytes,
-        crc,
-        fpybin_source_map(directives, crc, unused_function_directives(state)),
-    )
+    return FpybinCompile(output_bytes, crc, fpybin_source_map(state, directives, crc))
 
 
 def analysis_to_llvm_module(

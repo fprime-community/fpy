@@ -62,10 +62,7 @@ def test_directives_record_originating_file(tmp_path, monkeypatch):
     driver = "driver.fpy"
     lib = str(tmp_path / "lib.fpy")
     Path(lib).write_text(
-        "def bump(x: U64) -> U64:\n"
-        "    y: U64 = x\n"
-        "    y += 1\n"
-        "    return y\n"
+        "def bump(x: U64) -> U64:\n" "    y: U64 = x\n" "    y += 1\n" "    return y\n"
     )
     monkeypatch.setattr(fpy.error, "file_name", driver)
     state = get_base_compile_state(
@@ -160,7 +157,9 @@ def test_source_map_entry_without_source_is_none():
     class Bare:
         source_node = None
 
-    assert fpybin_source_map([Bare()], 7) == {
+    state = analyze_ast(text_to_ast("pass\n"), get_base_compile_state(DICT))
+    analysis_to_fpybc_directives(state)
+    assert fpybin_source_map(state, [Bare()], 7) == {
         "crc": 7,
         "directives": [None],
         "unused": [],
@@ -195,9 +194,6 @@ def test_source_map_lists_unused_functions(tmp_path):
     source_map = result.source_map
     unused = {(e["file"], e["line"]) for e in source_map["unused"]}
     assert unused == {(driver, line) for line in (4, 5, 6, 7, 9)}
-    assert source_map["unused"] == sorted(
-        source_map["unused"], key=lambda e: (e["file"], e["line"])
-    )
     located = {
         (e["file"], e["line"]) for e in source_map["directives"] if e is not None
     }
@@ -219,4 +215,5 @@ def test_source_map_unused_functions_leave_fpybin_unchanged(tmp_path):
     )
 
     assert with_unused.data == without.data
-    assert with_unused.source_map["unused"] == [{"file": driver, "line": 2}]
+    unused = {(e["file"], e["line"]) for e in with_unused.source_map["unused"]}
+    assert unused == {(driver, 2)}
