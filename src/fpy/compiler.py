@@ -371,19 +371,18 @@ def _source_location(directive: Directive) -> dict | None:
 def fpybin_source_map(
     state: CompileState, directives: list[Directive], crc: int
 ) -> dict:
-    """Describe where in the source each directive of an fpybin came from, as a
-    JSON-serializable object. Call after analysis_to_fpybc_directives.
+    """Return the fpybin's source map: the file and line each directive came
+    from, as a JSON-serializable dict with three keys:
 
-    `crc` is the fpybin's CRC, so a map can be matched to the binary it
-    describes. `directives` holds one entry per directive, in order: the file
-    and 1-based line of the statement that produced it, or None if it was not
-    produced by a statement in a file (e.g. one a block generates for itself,
-    such as the main sequence's frame allocation and exit). `unused` is the
-    same, without the None entries, for the code of functions nothing calls,
-    which the fpybin leaves out.
+    - `crc`: the fpybin's CRC, to check that a map goes with a binary.
+    - `directives`: one entry per directive, in order. Each is the file and
+      line of the code that produced it, or None if no line did (like the
+      main sequence's setup and exit).
+    - `unused`: the file and line of each directive in functions nothing
+      calls. The fpybin leaves those functions out.
 
-    File paths are as the compiler recorded them; relative paths are relative
-    to the compiler's working directory."""
+    Call this after analysis_to_fpybc_directives. File paths are as the
+    compiler recorded them; a relative one is relative to where it ran."""
     unused = GenerateUnusedFunctions()
     unused.run(state.root_block, state)
     unused_locations = map(_source_location, unused.directives)
