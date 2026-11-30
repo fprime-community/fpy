@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import getpass
 from importlib.metadata import version
+import json
 from pathlib import Path
 import socket
 import struct
@@ -29,10 +30,14 @@ from fpy.compiler import (
     analyze_ast,
     text_to_ast,
     analysis_to_fpybc_directives,
+    fpybin_source_map,
 )
-from fpy.state import get_base_compile_state
-from fpy.types import DEFAULT_TIME_BASE
-from fpy.error import parse_warning_set
+from fpy.state import CompileState, get_base_compile_state
+from fpy.symbols import CommandSymbol, Symbol
+from fpy.syntax import AstDef, AstFuncCall, AstReference
+from fpy.types import DEFAULT_TIME_BASE, ChDef, CmdDef, PrmDef
+from fpy.error import WarningType, parse_warning_set
+from fpy.visitors import STOP_DESCENT, TopDownVisitor
 
 
 def human_readable_size(size_bytes):
@@ -111,50 +116,7 @@ def _add_seq_map_argument(arg_parser: argparse.ArgumentParser):
     )
 
 
-def compile_main(args: list[str] = None):
-    backend_version = get_backend_version_str()
-    compiler_version = get_version_str()
-    if backend_version is not None:
-        compiler_version += f"\nbackend:\n{backend_version}"
-    arg_parser = argparse.ArgumentParser(description=f"Fpy compiler {compiler_version}")
-    arg_parser.add_argument(
-        "--version", action="version", version=f"%(prog)s {compiler_version}"
-    )
-    arg_parser.add_argument("input", type=Path, help="The input .fpy file")
-    arg_parser.add_argument(
-        "-o",
-        "--output",
-        type=Path,
-        required=False,
-        default=None,
-        help="The output path",
-    )
-    arg_parser.add_argument(
-        "-d",
-        "--dictionary",
-        type=Path,
-        required=True,
-        help="The FPrime dictionary .json file",
-    )
-    arg_parser.add_argument(
-        "--emit",
-        choices=["fpybin", "fpyasm", "llvm-ir", "wasm", "wat"],
-        default="fpybin",
-        help=(
-            "Codegen backend / output format: 'fpybin' (binary fpy bytecode, the "
-            "default), 'fpyasm' (human-readable fpy bytecode assembly), "
-            "'llvm-ir' (LLVM IR), 'wasm' (WebAssembly binary), 'wat' "
-            "(WebAssembly text)"
-        ),
-    )
-    arg_parser.add_argument(
-        "--debug",
-        action="store_true",
-        default=False,
-        help="Pass this to print out compiler debugging information",
-    )
-    _add_seq_map_argument(arg_parser)
-    _add_time_base_argument(arg_parser)
+def _add_imports_argument(arg_parser: argparse.ArgumentParser):
     arg_parser.add_argument(
         "-i",
         "--imports",
@@ -169,40 +131,20 @@ def compile_main(args: list[str] = None):
             "directory is ambiguous and an error."
         ),
     )
-    arg_parser.add_argument(
-        "--ignore",
-        type=str,
-        default="",
-        help="Comma-separated warning types to silence (e.g. 'import-underscore,empty-range'), or 'all'",
-    )
-    arg_parser.add_argument(
-        "--error",
-        type=str,
-        default="",
-        help="Comma-separated warning types to promote to hard errors, or 'all'",
-    )
-    if args is not None:
-        parsed_args = arg_parser.parse_args(args)
-    else:
-        parsed_args = arg_parser.parse_args()
 
-    if parsed_args.debug:
-        fpy.error.debug = True
 
+def analyze_input(
+    parsed_args: argparse.Namespace,
+    ignored_warnings: set[WarningType] | None = None,
+    error_warnings: set[WarningType] | None = None,
+) -> CompileState:
+    """Analyze the input .fpy file named by the parsed arguments.
+
+    Prints the error and exits if the file cannot be analyzed."""
     try:
-        ignored_warnings = parse_warning_set(parsed_args.ignore)
-        error_warnings = parse_warning_set(parsed_args.error)
         seq_maps = parse_seq_maps(parsed_args.seq_map)
     except ValueError as e:
         print(e, file=sys.stderr)
-        sys.exit(1)
-    overlap = ignored_warnings & error_warnings
-    if overlap:
-        names = ", ".join(sorted(w.value for w in overlap))
-        print(
-            f"Warning type(s) cannot be both ignored and promoted to errors: {names}",
-            file=sys.stderr,
-        )
         sys.exit(1)
 
     if not parsed_args.input.exists():
@@ -246,13 +188,113 @@ def compile_main(args: list[str] = None):
 
     # semantics
     try:
-        state = analyze_ast(body, state)
+        return analyze_ast(body, state)
     except RecursionError:
         print("Recursion limit exceeded in semantics passes", file=sys.stderr)
         sys.exit(1)
     except fpy.error.CompileError as e:
         print(e, file=sys.stderr)
         sys.exit(1)
+
+
+def compile_main(args: list[str] = None):
+    backend_version = get_backend_version_str()
+    compiler_version = get_version_str()
+    if backend_version is not None:
+        compiler_version += f"\nbackend:\n{backend_version}"
+    arg_parser = argparse.ArgumentParser(description=f"Fpy compiler {compiler_version}")
+    arg_parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {compiler_version}"
+    )
+    arg_parser.add_argument("input", type=Path, help="The input .fpy file")
+    arg_parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        required=False,
+        default=None,
+        help="The output path",
+    )
+    arg_parser.add_argument(
+        "-d",
+        "--dictionary",
+        type=Path,
+        required=True,
+        help="The FPrime dictionary .json file",
+    )
+    arg_parser.add_argument(
+        "--emit",
+        choices=["fpybin", "fpyasm", "llvm-ir", "wasm", "wat"],
+        default="fpybin",
+        help=(
+            "Codegen backend / output format: 'fpybin' (binary fpy bytecode, the "
+            "default), 'fpyasm' (human-readable fpy bytecode assembly), "
+            "'llvm-ir' (LLVM IR), 'wasm' (WebAssembly binary), 'wat' "
+            "(WebAssembly text)"
+        ),
+    )
+    arg_parser.add_argument(
+        "--source-map",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        dest="source_map",
+        help=(
+            "Also write a JSON source map of the fpybin to PATH: the binary's "
+            "CRC, and for each directive, in order, the file and line of the "
+            "statement that produced it (null if none). Only valid with "
+            "--emit fpybin."
+        ),
+    )
+    arg_parser.add_argument(
+        "--debug",
+        action="store_true",
+        default=False,
+        help="Pass this to print out compiler debugging information",
+    )
+    _add_seq_map_argument(arg_parser)
+    _add_time_base_argument(arg_parser)
+    _add_imports_argument(arg_parser)
+    arg_parser.add_argument(
+        "--ignore",
+        type=str,
+        default="",
+        help="Comma-separated warning types to silence (e.g. 'import-underscore,empty-range'), or 'all'",
+    )
+    arg_parser.add_argument(
+        "--error",
+        type=str,
+        default="",
+        help="Comma-separated warning types to promote to hard errors, or 'all'",
+    )
+    if args is not None:
+        parsed_args = arg_parser.parse_args(args)
+    else:
+        parsed_args = arg_parser.parse_args()
+
+    if parsed_args.debug:
+        fpy.error.debug = True
+
+    if parsed_args.source_map is not None and parsed_args.emit != "fpybin":
+        print("--source-map is only valid with --emit fpybin", file=sys.stderr)
+        sys.exit(1)
+
+    try:
+        ignored_warnings = parse_warning_set(parsed_args.ignore)
+        error_warnings = parse_warning_set(parsed_args.error)
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        sys.exit(1)
+    overlap = ignored_warnings & error_warnings
+    if overlap:
+        names = ", ".join(sorted(w.value for w in overlap))
+        print(
+            f"Warning type(s) cannot be both ignored and promoted to errors: {names}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    state = analyze_input(parsed_args, ignored_warnings, error_warnings)
 
     # codegen
     try:
@@ -308,11 +350,106 @@ def compile_main(args: list[str] = None):
             print(e, file=sys.stderr)
             sys.exit(1)
         output_path.write_bytes(output_bytes)
+        if parsed_args.source_map is not None:
+            parsed_args.source_map.write_text(
+                json.dumps(fpybin_source_map(output, crc), indent=2) + "\n"
+            )
         print(
             f"{output_path}\nCRC {hex(crc)} size {human_readable_size(len(output_bytes))}"
         )
     else:
         assert False, parsed_args.emit
+
+
+def runs_sequence(cmd: CmdDef) -> bool:
+    """Whether the command runs a sequence file: its first two arguments are
+    a file name and a Svc.BlockState."""
+    arg_types = [arg_type for _, _, arg_type in cmd.args]
+    return (
+        len(arg_types) >= 2
+        and arg_types[0].is_string
+        and arg_types[1].name == "Svc.BlockState"
+    )
+
+
+class FindUses(TopDownVisitor):
+    """Collects what the code a sequence can execute uses: its top-level code
+    and the bodies of the functions it can call."""
+
+    def __init__(self):
+        super().__init__()
+        self.symbols: list[Symbol] = []
+        """the symbol of each reference"""
+        self.called_sequences: list[str] = []
+        """the file name of each sequence run"""
+
+    def visit_AstDef(self, node: AstDef, state: CompileState):
+        if node not in state.used_funcs:
+            return STOP_DESCENT
+
+    def visit_AstReference(self, node: AstReference, state: CompileState):
+        symbol = state.resolved_symbols.get(node)
+        if symbol is not None:
+            self.symbols.append(symbol)
+
+    def visit_AstFuncCall(self, node: AstFuncCall, state: CompileState):
+        func = state.resolved_symbols.get(node.func)
+        if isinstance(func, CommandSymbol) and runs_sequence(func.cmd):
+            file_name = state.const_expr_values[state.resolved_args[node][0]]
+            self.called_sequences.append(file_name.val)
+
+
+def seq_info(state: CompileState) -> dict[str, list]:
+    """Describe an analyzed sequence as a JSON object."""
+    uses = FindUses()
+    uses.run(state.root_block, state)
+
+    def names(symbol_type: type) -> list[str]:
+        return sorted(
+            {symbol.name for symbol in uses.symbols if isinstance(symbol, symbol_type)}
+        )
+
+    return {
+        "arguments": [
+            {"name": name, "type": arg_type.name}
+            for name, arg_type in state.this_seq_arg_specs
+        ],
+        "calledSequences": sorted(set(uses.called_sequences)),
+        "imports": sorted(
+            file_path
+            for file_path, sequence in state.loaded_sequences.items()
+            if sequence is not state.main_sequence
+        ),
+        "commands": names(CommandSymbol),
+        "telemetryChannels": names(ChDef),
+        "parameters": names(PrmDef),
+    }
+
+
+def info_main(args: list[str] = None):
+    arg_parser = argparse.ArgumentParser(
+        description=f"Describe an Fpy sequence as JSON {get_version_str()}"
+    )
+    arg_parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {get_version_str()}"
+    )
+    arg_parser.add_argument("input", type=Path, help="The input .fpy file")
+    arg_parser.add_argument(
+        "-d",
+        "--dictionary",
+        type=Path,
+        required=True,
+        help="The FPrime dictionary .json file",
+    )
+    _add_seq_map_argument(arg_parser)
+    _add_time_base_argument(arg_parser)
+    _add_imports_argument(arg_parser)
+    if args is not None:
+        parsed_args = arg_parser.parse_args(args)
+    else:
+        parsed_args = arg_parser.parse_args()
+
+    print(json.dumps(seq_info(analyze_input(parsed_args)), indent=2))
 
 
 def assemble_main(args: list[str] = None):

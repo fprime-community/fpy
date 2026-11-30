@@ -1,10 +1,15 @@
+import json
+import struct
 from types import SimpleNamespace
+import zlib
 
 import pytest
 
 from fpy import main as fpy_main
+from fpy.bytecode.assembler import FOOTER_FORMAT, deserialize_directives
 from fpy.bytecode.directives import ConstCmdDirective
 import fpy.error as fpy_error
+from fpy.test_helpers import default_dictionary
 
 
 def fake_compile_state(**kwargs):
@@ -364,6 +369,52 @@ def test_compile_main_binary_output(monkeypatch, tmp_path, capsys):
     captured = capsys.readouterr()
     assert "CRC 0xabcd" in captured.out
     assert "2 B" in captured.out
+
+
+def test_compile_main_source_map(tmp_path):
+    """--source-map writes the fpybin's source map as JSON: its CRC, and one
+    entry per directive."""
+    input_path = tmp_path / "seq.fpy"
+    input_path.write_text("x: U32 = 1\nCdhCore.cmdDisp.CMD_NO_OP()\n")
+    map_path = tmp_path / "seq.map.json"
+
+    fpy_main.compile_main(
+        [str(input_path), "-d", default_dictionary, "--source-map", str(map_path)]
+    )
+
+    data = input_path.with_suffix(".bin").read_bytes()
+    directives, _ = deserialize_directives(data)
+    source_map = json.loads(map_path.read_text())
+    assert source_map["crc"] == zlib.crc32(data[: -struct.calcsize(FOOTER_FORMAT)])
+    assert len(source_map["directives"]) == len(directives)
+    lines = {e["line"] for e in source_map["directives"] if e is not None}
+    assert {1, 2} <= lines
+    assert {e["file"] for e in source_map["directives"] if e is not None} == {
+        str(input_path)
+    }
+
+
+def test_compile_main_source_map_requires_fpybin(tmp_path, capsys):
+    """--source-map with any other --emit is an error."""
+    input_path = tmp_path / "seq.fpy"
+    input_path.write_text("pass\n")
+
+    with pytest.raises(SystemExit) as exc:
+        fpy_main.compile_main(
+            [
+                str(input_path),
+                "-d",
+                default_dictionary,
+                "--emit",
+                "fpyasm",
+                "--source-map",
+                str(tmp_path / "seq.map.json"),
+            ]
+        )
+
+    assert exc.value.code == 1
+    assert "--source-map is only valid with --emit fpybin" in capsys.readouterr().err
+    assert not (tmp_path / "seq.map.json").exists()
 
 
 def test_assemble_main_missing_input(tmp_path, capsys):
@@ -787,3 +838,82 @@ def test_cmd_main_invalid_tcp_addr(monkeypatch, capsys):
 
     assert exc.value.code == 1
     assert "Invalid --tcp-addr format" in capsys.readouterr().err
+
+
+def test_info_main(tmp_path, capsys):
+    """The output covers the code the sequence can execute: its top-level
+    code and the functions it can call, wherever they are defined."""
+    (tmp_path / "lib.fpy").write_text(
+        "def used():\n"
+        "    CdhCore.cmdDisp.CMD_NO_OP()\n"
+        "\n"
+        "def unused():\n"
+        "    CdhCore.cmdDisp.CMD_CLEAR_TRACKING()\n"
+    )
+    (tmp_path / "child.fpy").write_text("sequence(foo: U32, bar: bool)\n")
+    input_path = tmp_path / "seq.fpy"
+    input_path.write_text(
+        "sequence(count: U32, mode: Ref.Choice)\n"
+        "from .lib import used\n"
+        "\n"
+        "def unused():\n"
+        "    CdhCore.cmdDisp.CMD_TEST_CMD_1(1, 2.0, 3)\n"
+        "\n"
+        "used()\n"
+        "if CdhCore.cmdDisp.CommandsDispatched > count:\n"
+        '    Ref.seqDisp.RUN_ARGS("child.bin", Svc.BlockState.BLOCK, 1, bar=True)\n'
+        'Ref.cmdSeq0.RUN("other.bin", Svc.BlockState.NO_BLOCK)\n'
+        "if Ref.sendBuffComp.parameter3 > 0:\n"
+        '    Ref.cmdSeq0.RUN("other.bin", Svc.BlockState.BLOCK)\n'
+    )
+
+    fpy_main.info_main(
+        [str(input_path), "-d", default_dictionary, "--seq-map", f"={tmp_path}/"]
+    )
+
+    assert json.loads(capsys.readouterr().out) == {
+        "arguments": [
+            {"name": "count", "type": "U32"},
+            {"name": "mode", "type": "Ref.Choice"},
+        ],
+        "calledSequences": ["child.bin", "other.bin"],
+        "imports": [str((tmp_path / "lib.fpy").resolve())],
+        "commands": [
+            "CdhCore.cmdDisp.CMD_NO_OP",
+            "Ref.cmdSeq0.RUN",
+            "Ref.seqDisp.RUN_ARGS",
+        ],
+        "telemetryChannels": ["CdhCore.cmdDisp.CommandsDispatched"],
+        "parameters": ["Ref.sendBuffComp.parameter3"],
+    }
+
+
+def test_info_main_empty(tmp_path, capsys):
+    """A sequence that uses nothing has every member, each empty."""
+    input_path = tmp_path / "seq.fpy"
+    input_path.write_text("pass\n")
+
+    fpy_main.info_main([str(input_path), "-d", default_dictionary])
+
+    assert json.loads(capsys.readouterr().out) == {
+        "arguments": [],
+        "calledSequences": [],
+        "imports": [],
+        "commands": [],
+        "telemetryChannels": [],
+        "parameters": [],
+    }
+
+
+def test_info_main_compile_error(tmp_path, capsys):
+    """A sequence that does not compile is reported to stderr and exits 1."""
+    input_path = tmp_path / "seq.fpy"
+    input_path.write_text("not_defined()\n")
+
+    with pytest.raises(SystemExit) as exc:
+        fpy_main.info_main([str(input_path), "-d", default_dictionary])
+
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "not_defined" in captured.err
