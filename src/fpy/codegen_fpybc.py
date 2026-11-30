@@ -307,6 +307,28 @@ class GenerateFunctions(Visitor):
         state.backend.generated_funcs[node] = code
 
 
+class GenerateUnusedFunctions(Visitor):
+    """Generates code for the functions nothing calls, and collects its
+    directives in `directives`. The program leaves these functions out; their
+    directives are generated only to find the source lines they come from."""
+
+    def run(self, start: Ast, state: CompileState):
+        self.unused: list[AstDef] = []
+        self.directives: list[Directive] = []
+        super().run(start, state)
+        # A call needs the callee's entry label, and an unused function may
+        # call another one.
+        for node in self.unused:
+            state.backend.func_entry_labels.setdefault(node, IrLabel(node, "entry"))
+        for node in self.unused:
+            code = GenerateFunctionBody().emit(node.body, state)
+            self.directives += [d for d in code if isinstance(d, Directive)]
+
+    def visit_AstDef(self, node: AstDef, state: CompileState):
+        if node not in state.used_funcs:
+            self.unused.append(node)
+
+
 class EmitterWithNodeInfo(Emitter):
     """Stamps each emitted directive with the AST node that produced it, so
     errors raised on a directive can point at a source line."""

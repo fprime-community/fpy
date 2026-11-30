@@ -160,4 +160,63 @@ def test_source_map_entry_without_source_is_none():
     class Bare:
         source_node = None
 
-    assert fpybin_source_map([Bare()], 7) == {"crc": 7, "directives": [None]}
+    assert fpybin_source_map([Bare()], 7) == {
+        "crc": 7,
+        "directives": [None],
+        "unused": [],
+    }
+
+
+def test_source_map_lists_unused_functions(tmp_path):
+    """Statements in functions nothing calls, including ones only called from
+    other unused functions, are listed under unused, and only there: the
+    fpybin leaves those functions out."""
+    driver = str(tmp_path / "driver.fpy")
+    source = "\n".join(
+        [
+            "def used(x: U64) -> U64:",
+            "    return x + 1",
+            "def unused_a(x: U64) -> U64:",
+            "    y: U64 = x * 2",
+            "    if y > 3:",
+            "        y = unused_b(y)",
+            "    return y",
+            "def unused_b(x: U64) -> U64:",
+            "    return x - 1",
+            "assert used(1) == 2",
+            "",
+        ]
+    )
+
+    result = compile_to_fpybin(
+        source, DICT, main_file_dir=str(tmp_path), main_file_path=driver
+    )
+
+    source_map = result.source_map
+    unused = {(e["file"], e["line"]) for e in source_map["unused"]}
+    assert unused == {(driver, line) for line in (4, 5, 6, 7, 9)}
+    assert source_map["unused"] == sorted(
+        source_map["unused"], key=lambda e: (e["file"], e["line"])
+    )
+    located = {
+        (e["file"], e["line"]) for e in source_map["directives"] if e is not None
+    }
+    assert located == {(driver, 2), (driver, 10)}
+
+
+def test_source_map_unused_functions_leave_fpybin_unchanged(tmp_path):
+    """Listing unused functions in the source map doesn't add their code to
+    the fpybin."""
+    driver = str(tmp_path / "driver.fpy")
+    body = "x: U32 = 1\nCdhCore.cmdDisp.CMD_NO_OP()\n"
+    unused = "def unused(x: U64) -> U64:\n    return x + 1\n"
+
+    without = compile_to_fpybin(
+        body, DICT, main_file_dir=str(tmp_path), main_file_path=driver
+    )
+    with_unused = compile_to_fpybin(
+        unused + body, DICT, main_file_dir=str(tmp_path), main_file_path=driver
+    )
+
+    assert with_unused.data == without.data
+    assert with_unused.source_map["unused"] == [{"file": driver, "line": 2}]
