@@ -13,6 +13,7 @@ from fpy.codegen_fpybc import (
     GenerateFunctionEntryPoints,
     GenerateFunctions,
     GenerateSequence,
+    GenerateUnusedFunctions,
     IrPass,
     ResolveLabels,
 )
@@ -355,28 +356,41 @@ def analysis_to_fpybc_directives(
     return ir, state.this_seq_arg_specs
 
 
-def fpybin_source_map(directives: list[Directive], crc: int) -> dict:
-    """Describe where in the source each directive of an fpybin came from, as a
-    JSON-serializable object.
+def _source_location(directive: Directive) -> dict | None:
+    """Return the file and 1-based line of the statement that produced the
+    directive, or None if it was not produced by a statement in a file."""
+    node = directive.source_node
+    meta = getattr(node, "meta", None)
+    file_name = getattr(meta, "file_name", None)
+    line = getattr(meta, "line", None)
+    if isinstance(node, AstBlock) or file_name is None or line is None:
+        return None
+    return {"file": file_name, "line": line}
 
-    `crc` is the fpybin's CRC, so a map can be matched to the binary it
-    describes. `directives` holds one entry per directive, in order: the file
-    and 1-based line of the statement that produced it, or None if it was not
-    produced by a statement in a file (e.g. one a block generates for itself,
-    such as the main sequence's frame allocation and exit). File paths are as
-    the compiler recorded them; relative paths are relative to the compiler's
-    working directory."""
-    entries = []
-    for directive in directives:
-        node = directive.source_node
-        meta = getattr(node, "meta", None)
-        file_name = getattr(meta, "file_name", None)
-        line = getattr(meta, "line", None)
-        if isinstance(node, AstBlock) or file_name is None or line is None:
-            entries.append(None)
-        else:
-            entries.append({"file": file_name, "line": line})
-    return {"crc": crc, "directives": entries}
+
+def fpybin_source_map(
+    state: CompileState, directives: list[Directive], crc: int
+) -> dict:
+    """Return the fpybin's source map: the file and line each directive came
+    from, as a JSON-serializable dict with three keys:
+
+    - `crc`: the fpybin's CRC, to check that a map goes with a binary.
+    - `directives`: one entry per directive, in order. Each is the file and
+      line of the code that produced it, or None if no line did (like the
+      main sequence's setup and exit).
+    - `unused`: the file and line of each directive in functions nothing
+      calls. The fpybin leaves those functions out.
+
+    Call this after analysis_to_fpybc_directives. File paths are as the
+    compiler recorded them; a relative one is relative to where it ran."""
+    unused = GenerateUnusedFunctions()
+    unused.run(state.root_block, state)
+    unused_locations = map(_source_location, unused.directives)
+    return {
+        "crc": crc,
+        "directives": [_source_location(d) for d in directives],
+        "unused": [loc for loc in unused_locations if loc is not None],
+    }
 
 
 @dataclass(frozen=True)
@@ -422,7 +436,7 @@ def compile_to_fpybin(
     output_bytes, crc = serialize_directives(
         directives, arg_specs, max_directive_size=state.max_directive_size
     )
-    return FpybinCompile(output_bytes, crc, fpybin_source_map(directives, crc))
+    return FpybinCompile(output_bytes, crc, fpybin_source_map(state, directives, crc))
 
 
 def analysis_to_llvm_module(

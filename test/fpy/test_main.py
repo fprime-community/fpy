@@ -394,6 +394,22 @@ def test_compile_main_source_map(tmp_path):
     }
 
 
+def test_compile_main_source_map_lists_unused_functions(tmp_path):
+    """--source-map lists the statements of functions nothing calls under
+    unused."""
+    input_path = tmp_path / "seq.fpy"
+    input_path.write_text("def unused() -> U32:\n    return 1\nx: U32 = 1\n")
+    map_path = tmp_path / "seq.map.json"
+
+    fpy_main.compile_main(
+        [str(input_path), "-d", default_dictionary, "--source-map", str(map_path)]
+    )
+
+    source_map = json.loads(map_path.read_text())
+    unused = {(e["file"], e["line"]) for e in source_map["unused"]}
+    assert unused == {(str(input_path), 2)}
+
+
 def test_compile_main_source_map_requires_fpybin(tmp_path, capsys):
     """--source-map with any other --emit is an error."""
     input_path = tmp_path / "seq.fpy"
