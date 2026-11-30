@@ -123,11 +123,13 @@ def test_source_map_locates_each_directive(tmp_path):
         source, DICT, main_file_dir=str(tmp_path), main_file_path=driver
     )
 
-    smap = result.source_map
-    assert smap["crc"] == result.crc
+    source_map = result.source_map
+    assert source_map["crc"] == result.crc
     directives, _ = deserialize_directives(result.data)
-    assert len(smap["directives"]) == len(directives)
-    located = {(e["file"], e["line"]) for e in smap["directives"] if e is not None}
+    assert len(source_map["directives"]) == len(directives)
+    located = {
+        (e["file"], e["line"]) for e in source_map["directives"] if e is not None
+    }
     assert located == {
         (driver, 3),  # assert bump(1) == 2
         (str(lib.resolve()), 2),  # y: U64 = x

@@ -384,12 +384,14 @@ def test_compile_main_source_map(tmp_path):
 
     data = input_path.with_suffix(".bin").read_bytes()
     directives, _ = deserialize_directives(data)
-    smap = json.loads(map_path.read_text())
-    assert smap["crc"] == zlib.crc32(data[: -struct.calcsize(FOOTER_FORMAT)])
-    assert len(smap["directives"]) == len(directives)
-    lines = {e["line"] for e in smap["directives"] if e is not None}
+    source_map = json.loads(map_path.read_text())
+    assert source_map["crc"] == zlib.crc32(data[: -struct.calcsize(FOOTER_FORMAT)])
+    assert len(source_map["directives"]) == len(directives)
+    lines = {e["line"] for e in source_map["directives"] if e is not None}
     assert {1, 2} <= lines
-    assert {e["file"] for e in smap["directives"] if e is not None} == {str(input_path)}
+    assert {e["file"] for e in source_map["directives"] if e is not None} == {
+        str(input_path)
+    }
 
 
 def test_compile_main_source_map_requires_fpybin(tmp_path, capsys):
