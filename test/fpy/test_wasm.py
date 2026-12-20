@@ -123,6 +123,17 @@ class TestWasmLowering:
         defined = [f.name for f in module.functions if not f.is_declaration]
         assert defined == [FPY_ENTRY_POINT]
 
+    def test_ln_guards_non_positive_values(self):
+        """ln() faults DOMAIN_ERROR for non-positive inputs instead of calling
+        libm, matching the bytecode VM and flight behavior."""
+        seq = "x: F64 = 0.0 - 1.0\ny: F64 = ln(x)\n"
+        ir_text = str(_seq_to_llvm_module(seq))
+        assert "fcmp ole double" in ir_text
+        assert 'call void @"panic"(i32 10)' in ir_text
+        wasm = compile_seq_wasm(seq)
+        assert b"\x09fprime_v1\x05panic" in wasm
+        assert compile_seq_wasm("x: F64 = 2.0\ny: F64 = ln(x)\n")
+
     def test_stays_mvp_no_trunc_sat(self):
         """Out-of-range float->int casts lower to llvm.fptosi.sat /
         llvm.fptoui.sat, and the saturating intrinsic must not pull in the

@@ -19,6 +19,7 @@ from fpy.wasm_host import (
     HOST_ASLEEP_FUNC_NAME,
     HOST_EVENT_FUNC_NAME,
     HOST_EXIT_FUNC_NAME,
+    HOST_PANIC_FUNC_NAME,
     HOST_RSLEEP_FUNC_NAME,
     HOST_SERIAL_SEND_FUNC_NAME,
     HOST_TIME_FUNC_NAME,
@@ -50,6 +51,7 @@ from fpy.bytecode.directives import (
     PushValDirective,
     FloatLogDirective,
     Directive,
+    DirectiveErrorCode,
     ExitDirective,
     ErrorCodeType,
     StackSizeType,
@@ -190,9 +192,23 @@ def generate_abs_signed_int_llvm(builder, args):
 
 
 def generate_log_llvm(builder, args):
+    """LLVM/wasm lowering of ln(): non-positive inputs fault with DOMAIN_ERROR
+    before calling libm, matching the bytecode VM and flight implementation."""
     from llvmlite import ir
 
     [(value, _, _)] = args
+    zero = ir.Constant(value.type, 0.0)
+    non_positive = builder.fcmp_ordered("<=", value, zero)
+    bad_block = builder.function.append_basic_block("log_domain_error")
+    ok_block = builder.function.append_basic_block("log_ok")
+    builder.cbranch(non_positive, bad_block, ok_block)
+    builder.position_at_end(bad_block)
+    builder.call(
+        builder.module.globals[HOST_PANIC_FUNC_NAME],
+        [ir.Constant(ErrorCodeType.llvm_type, DirectiveErrorCode.DOMAIN_ERROR.value)],
+    )
+    builder.unreachable()
+    builder.position_at_end(ok_block)
     fn = builder.module.declare_intrinsic(
         "llvm.log",
         [value.type],

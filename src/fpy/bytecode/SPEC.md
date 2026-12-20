@@ -564,7 +564,7 @@ Performs float exponentiation (C `pow` semantics), pushes result to stack. A dom
 **Requirement:**  FPY-SEQ-002
 
 ## FLOG (44)
-Performs float logarithm, pushes result to stack. Negatives yield a DOMAIN_ERROR, NaN and infinity values are handled consistently with C++ `std::log`.
+Performs float logarithm, pushes result to stack. Non-positive values (including ±0.0 and negative infinity) yield a DOMAIN_ERROR; NaN and positive infinity are handled consistently with C++ `std::log`.
 | Arg Name | Arg Type | Source | Description |
 |----------|----------|--------|-------------|
 | value    | F64      | stack  | Value for logarithm |
