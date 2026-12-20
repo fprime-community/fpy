@@ -733,6 +733,20 @@ assert q != q
         assert_run_success(fprime_test_api, seq)
 
 
+class TestLogDomain:
+    """ln() reports DOMAIN_ERROR for zero, negatives and negative infinity on
+    both backends."""
+
+    @pytest.mark.parametrize(
+        "value",
+        ["z", "0.0 - 1.0", "0.0 - 1.0 / z"],
+        ids=["zero", "negative", "negative-infinity"],
+    )
+    def test_non_positive_log_faults(self, fprime_test_api, value):
+        seq = f"z: F64 = 0.0\nx: F64 = {value}\ny: F64 = ln(x)\n"
+        assert_run_failure(fprime_test_api, seq, DirectiveErrorCode.DOMAIN_ERROR)
+
+
 class TestZeroDivisor:
     """Zero-divisor behavior: integer // and % report DOMAIN_ERROR, while
     float / (and thus float //) is IEEE and yields inf. Float % diverges by
