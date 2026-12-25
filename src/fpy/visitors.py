@@ -81,6 +81,10 @@ class Visitor:
     def visit_default(self, node: Ast, state: CompileState):
         pass
 
+    def _short_circuit(self, node: Ast, child: Ast, state: CompileState) -> bool:
+        """Return True if visiting child has already produced the result for node."""
+        return False
+
     def run(self, start: Ast, state: CompileState):
         """runs the visitor, starting at the given node, descending depth-first"""
 
@@ -102,14 +106,11 @@ class Visitor:
                 if not isinstance(child, Ast):
                     continue
                 _descend(child)
-                if len(state.errors) != 0:
-                    break
-                self._visit(child, state)
-                if len(state.errors) != 0:
-                    break
+                if state.errors or self._short_circuit(node, child, state):
+                    return
+            self._visit(node, state)
 
         _descend(start)
-        self._visit(start, state)
 
 
 class TopDownVisitor(Visitor):

@@ -860,6 +860,7 @@ def test_info_main(tmp_path, capsys):
         "    CdhCore.cmdDisp.CMD_TEST_CMD_1(1, 2.0, 3)\n"
         "\n"
         "used()\n"
+        'False and (Ref.cmdSeq1.RUN("skipped.bin", Svc.BlockState.BLOCK) == Fw.CmdResponse.OK)\n'
         "if CdhCore.cmdDisp.CommandsDispatched > count:\n"
         '    Ref.seqDisp.RUN_ARGS("child.bin", Svc.BlockState.BLOCK, 1, bar=True)\n'
         'Ref.cmdSeq0.RUN("other.bin", Svc.BlockState.NO_BLOCK)\n'

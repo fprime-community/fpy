@@ -1,3 +1,5 @@
+import pytest
+
 from fpy.test_helpers import assert_compile_failure, assert_run_success
 
 
@@ -122,6 +124,28 @@ exit(1)
 
 
 class TestShortCircuit:
+
+    @pytest.mark.parametrize(
+        "expr, expected",
+        [("1 == 2 and 1 // 0 == 0", False), ("True or 1 // 0 == 0", True)],
+    )
+    def test_const_skips_rhs(self, fprime_test_api, expr, expected):
+        assert_run_success(fprime_test_api, f"assert ({expr}) == {expected}\n")
+
+    def test_const_defaults_with_nonconstant_rhs(self, fprime_test_api):
+        seq = """
+x: bool = flags.assert_cmd_success
+def check_defaults(a: bool = False and x, b: bool = True or x):
+    assert not a
+    assert b
+
+check_defaults()
+"""
+        assert_run_success(fprime_test_api, seq)
+
+    @pytest.mark.parametrize("expr", ["True and 1 // 0 == 0", "False or 1 // 0 == 0"])
+    def test_const_evaluates_rhs(self, fprime_test_api, expr):
+        assert_compile_failure(fprime_test_api, expr, match="Divide by zero error")
 
     def test_and_short_circuit_skips_rhs(self, fprime_test_api):
         seq = """
