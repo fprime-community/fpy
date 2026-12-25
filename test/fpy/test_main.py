@@ -490,6 +490,7 @@ def test_cmd_main_compiles_and_sends(monkeypatch, capsys):
         lambda dictionary, seq_maps=None, **kwargs: "STATE",
     )
     monkeypatch.setattr(fpy_main, "analyze_ast", lambda body, state: state)
+    monkeypatch.setattr(fpy_main, "is_single_command", lambda state: True)
 
     directive = ConstCmdDirective(cmd_opcode=0x10006001, args=b"\xab\xcd")
 
@@ -586,6 +587,7 @@ def test_cmd_main_send_failure(monkeypatch, capsys):
         lambda dictionary, seq_maps=None, **kwargs: "STATE",
     )
     monkeypatch.setattr(fpy_main, "analyze_ast", lambda body, state: state)
+    monkeypatch.setattr(fpy_main, "is_single_command", lambda state: True)
 
     directive = ConstCmdDirective(cmd_opcode=0x10006001, args=b"")
     monkeypatch.setattr(
@@ -612,6 +614,63 @@ def test_cmd_main_send_failure(monkeypatch, capsys):
     assert "Failed to send command" in capsys.readouterr().err
 
 
+CMD_NO_OP = "CdhCore.cmdDisp.CMD_NO_OP()"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # the command would be skipped
+        f"False and ({CMD_NO_OP} == Fw.CmdResponse.OK)",
+        f"if False:\n    {CMD_NO_OP}",
+        f"exit(1)\n{CMD_NO_OP}",
+        # the command would be sent more than once
+        f"for i in 0..3:\n    {CMD_NO_OP}",
+        f"{CMD_NO_OP}\n{CMD_NO_OP}",
+        # the command is only part of the program
+        f"response: Fw.CmdResponse = {CMD_NO_OP}",
+        f"write_to_port(Svc.Fpy.SerialPortIndex.EXAMPLE_PORT_0, {CMD_NO_OP})",
+        # no command at all
+        "sleep(1)",
+        "pass",
+    ],
+)
+def test_cmd_main_rejects_other_than_single_command(source, monkeypatch, capsys):
+    """Exit 1 without sending unless the source is just one command call."""
+    monkeypatch.setattr(
+        fpy_main, "send_command_zmq", lambda *a: pytest.fail("sent a command")
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        fpy_main.cmd_main([source, "-d", default_dictionary])
+
+    assert exc.value.code == 1
+    assert "Expected a single command call" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "source, args",
+    [
+        (CMD_NO_OP, b""),
+        (f"# comment\n{CMD_NO_OP}  # comment\n", b""),
+        (
+            "CdhCore.cmdDisp.CMD_TEST_CMD_1(1 + 1, arg2=2.0, arg3=3)",
+            struct.pack(">ifB", 2, 2.0, 3),
+        ),
+    ],
+)
+def test_cmd_main_sends_single_command(source, args, monkeypatch):
+    """A lone command call is compiled and sent, whatever its arguments' form."""
+    sent = []
+    monkeypatch.setattr(
+        fpy_main, "send_command_zmq", lambda opcode, args, addr: sent.append(args)
+    )
+
+    fpy_main.cmd_main([source, "-d", default_dictionary])
+
+    assert sent == [args]
+
+
 def test_cmd_main_seq_maps(monkeypatch, tmp_path, capsys):
     """Repeated --seq-map values are parsed in order and passed to
     get_base_compile_state."""
@@ -625,6 +684,7 @@ def test_cmd_main_seq_maps(monkeypatch, tmp_path, capsys):
 
     monkeypatch.setattr(fpy_main, "get_base_compile_state", fake_get_base_compile_state)
     monkeypatch.setattr(fpy_main, "analyze_ast", lambda body, state: state)
+    monkeypatch.setattr(fpy_main, "is_single_command", lambda state: True)
     monkeypatch.setattr(
         fpy_main,
         "analysis_to_fpybc_directives",
@@ -656,6 +716,7 @@ def test_cmd_main_zmq_addr(monkeypatch, capsys):
         lambda dictionary, seq_maps=None, **kwargs: "STATE",
     )
     monkeypatch.setattr(fpy_main, "analyze_ast", lambda body, state: state)
+    monkeypatch.setattr(fpy_main, "is_single_command", lambda state: True)
 
     directive = ConstCmdDirective(cmd_opcode=0x10006001, args=b"")
     monkeypatch.setattr(
@@ -713,6 +774,7 @@ def _patch_compile_chain(monkeypatch, directive):
         lambda dictionary, seq_maps=None, **kwargs: "STATE",
     )
     monkeypatch.setattr(fpy_main, "analyze_ast", lambda body, state: state)
+    monkeypatch.setattr(fpy_main, "is_single_command", lambda state: True)
     monkeypatch.setattr(
         fpy_main, "analysis_to_fpybc_directives", lambda state: ([directive], [])
     )
