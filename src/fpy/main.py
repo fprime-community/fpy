@@ -601,6 +601,17 @@ def send_command_tcp(cmd_opcode: int, args: bytes, tcp_addr: str, tcp_port: int)
         sock.close()
 
 
+def is_single_command(state: CompileState) -> bool:
+    """Whether the whole program is one command call, so that running it always
+    sends that command exactly once."""
+    stmts = state.main_block.stmts
+    return (
+        len(stmts) == 1
+        and isinstance(stmts[0], AstFuncCall)
+        and isinstance(state.resolved_symbols[stmts[0].func], CommandSymbol)
+    )
+
+
 def cmd_main(args: list[str] = None):
     arg_parser = argparse.ArgumentParser(
         description=f"Run an Fpy command via the GDS {get_version_str()}",
@@ -733,16 +744,15 @@ def cmd_main(args: list[str] = None):
         )
         sys.exit(1)
 
-    cmd_directives = [d for d in directives if isinstance(d, ConstCmdDirective)]
-    if len(cmd_directives) != 1:
+    if not is_single_command(state):
         print(
-            f"Expected 1 command with constant arguments, "
-            f"but got {len(cmd_directives)}",
+            "Expected a single command call with constant arguments, "
+            "and nothing else",
             file=sys.stderr,
         )
         sys.exit(1)
 
-    directive = cmd_directives[0]
+    (directive,) = [d for d in directives if isinstance(d, ConstCmdDirective)]
 
     if parsed_args.emit == "stdout":
         sys.stdout.buffer.write(
