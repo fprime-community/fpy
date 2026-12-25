@@ -34,7 +34,7 @@ from fpy.compiler import (
 )
 from fpy.state import CompileState, get_base_compile_state
 from fpy.symbols import CommandSymbol, Symbol
-from fpy.syntax import AstDef, AstFuncCall, AstReference
+from fpy.syntax import AstBinaryOp, AstDef, AstFuncCall, AstReference
 from fpy.types import DEFAULT_TIME_BASE, ChDef, CmdDef, PrmDef
 from fpy.error import WarningType, parse_warning_set
 from fpy.visitors import STOP_DESCENT, TopDownVisitor
@@ -385,6 +385,10 @@ class FindUses(TopDownVisitor):
 
     def visit_AstDef(self, node: AstDef, state: CompileState):
         if node not in state.used_funcs:
+            return STOP_DESCENT
+
+    def visit_AstBinaryOp(self, node: AstBinaryOp, state: CompileState):
+        if state.const_expr_values.get(node) is not None:
             return STOP_DESCENT
 
     def visit_AstReference(self, node: AstReference, state: CompileState):

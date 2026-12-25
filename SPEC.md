@@ -1250,6 +1250,7 @@ For each use of a binary operator, an [intermediate type](#intermediate-types) i
 If `lhs` or `rhs` cannot be [coerced](#type-coercion) into the intermediate type, an error is raised.
 
 If `lhs` and `rhs` are constant expressions, the binary operator expression is a constant expression.
+`False and x` and `True or x` are constant expressions even when `x` is not.
 
 At evaluation, for all operators besides the [Boolean operators](#boolean-operator-semantics):
 1. `lhs` is evaluated and coerced into the intermediate type.

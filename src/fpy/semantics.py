@@ -2690,6 +2690,18 @@ class CalculateConstExprValues(Visitor):
         assert lhs.type == rhs.type, (lhs.type, rhs.type)
         return lhs.serialize() == rhs.serialize()
 
+    def _short_circuit(self, node: Ast, child: Ast, state: CompileState) -> bool:
+        if not isinstance(node, AstBinaryOp) or child is not node.lhs:
+            return False
+        lhs = state.const_expr_values.get(node.lhs)
+        if lhs is not None and (
+            (node.op == BinaryStackOp.AND and not lhs.val)
+            or (node.op == BinaryStackOp.OR and lhs.val)
+        ):
+            state.const_expr_values[node] = lhs
+            return True
+        return False
+
     def visit_AstBinaryOp(self, node: AstBinaryOp, state: CompileState):
         # Check if both left-hand side (lhs) and right-hand side (rhs) are constants
         lhs_value: FpyValue = state.const_expr_values.get(node.lhs)
@@ -2993,6 +3005,8 @@ class CheckLogSeverities(Visitor):
     def visit_AstFuncCall(self, node: AstFuncCall, state: CompileState):
         if state.resolved_symbols[node.func] is not LOG_MACRO:
             return
+        if node not in state.const_expr_values:
+            return  # The call was skipped by short-circuit evaluation.
         severity_arg = state.resolved_args[node][1]
         if not is_instance_compat(severity_arg, Ast):
             # the default severity, which is not reserved
