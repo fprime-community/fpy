@@ -97,18 +97,18 @@ assert val == 123
 """
         assert_run_success(fprime_test_api, seq)
 
-    def test_function_named_main_or_cmd(self, fprime_test_api):
-        """ "main" and "cmd" are taken in the wasm module by the entrypoint
+    def test_function_named_main_or_event(self, fprime_test_api):
+        """ "main" and "event" are taken in the wasm module by the entrypoint
         and the host imports; script functions with those names must stay
         distinct from them, and a call must reach the script function."""
         seq = """
 def main() -> U32:
     return 1
 
-def cmd() -> U32:
+def event() -> U32:
     return 2
 
-assert main() + cmd() == 3
+assert main() + event() == 3
 """
         assert_run_success(fprime_test_api, seq)
 

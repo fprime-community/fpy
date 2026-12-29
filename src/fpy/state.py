@@ -8,15 +8,19 @@ from fpy.dictionary import json_default_to_fpy_value, load_dictionary
 from fpy.error import CompileError, CompileWarning, DictionaryError, WarningType
 from fpy.macros import MACROS, TIME_MACRO
 from fpy.symbols import (
+    BUILTIN_MODULE_NAMES,
     CallableSymbol,
     CastSymbol,
     CommandSymbol,
     NameGroup,
     Scope,
     Symbol,
+    SymbolTable,
     TypeCtorSymbol,
+    UnusableName,
     VariableSymbol,
     create_symbol_table,
+    merge_builtin_modules,
     merge_symbol_tables,
 )
 from fpy.syntax import (
@@ -59,6 +63,8 @@ from fpy.types import (
     TIME_COMPARISON,
     TIME_INTERVAL,
     TLM_VALID,
+    U16,
+    U32,
     FpyType,
     FpyValue,
     TypeKind,
@@ -238,11 +244,12 @@ class CompileState:
     than included again. None when compiling from a stream."""
 
     base_scope: Scope = None
-    """the dictionary/builtin scope: dictionary types, commands/casts/type
-    constructors/macros (callable group), and dictionary channels, params, enum
-    constants, constants and `flags` (value group), plus the builtin library
-    functions (builtin/time.fpy) that DefineFunctions registers via the library
-    root block."""
+    """the dictionary/builtin scope: the builtin modules in every name group;
+    dictionary types; commands/casts/type constructors/macros (callable
+    group); and dictionary channels, params, enum constants, constants and
+    `flags` (value group), plus the builtin library functions
+    (builtin/time.fpy) that DefineFunctions registers via the library root
+    block."""
 
     main_sequence: object = None
     """the SequenceContext for the main (top-level) sequence being compiled."""
@@ -269,6 +276,17 @@ class CompileState:
     def err(self, msg, n):
         """adds a compile exception to internal state"""
         self.errors.append(CompileError(msg, n))
+
+    def err_if_builtin_module(self, name: str, n) -> bool:
+        """adds a compile exception and returns True if *name*, which the
+        definition at *n* introduces, is the name of a builtin module"""
+        if name not in BUILTIN_MODULE_NAMES:
+            return False
+        self.err(
+            f"Cannot define '{name}': it is the name of a builtin module",
+            n,
+        )
+        return True
 
     def warn(self, type: WarningType, msg, n):
         """Record a warning of the given type"""
@@ -519,6 +537,85 @@ def _make_type_ctor(name: str, typ: FpyType) -> TypeCtorSymbol | None:
     return TypeCtorSymbol(name, typ, args, typ)
 
 
+def _enum_constants(type_name_dict: dict[str, FpyType]) -> dict[str, FpyValue]:
+    """Return each enum constant of the named types, by qualified name."""
+    enum_const_name_dict: dict[str, FpyValue] = {}
+    for name, typ in type_name_dict.items():
+        if typ.kind == TypeKind.ENUM:
+            for enum_const_name in typ.enum_dict:
+                enum_const_name_dict[name + "." + enum_const_name] = FpyValue(
+                    typ, enum_const_name
+                )
+    return enum_const_name_dict
+
+
+def _identifiers(
+    d: dict, dict_type_name_dict: dict[str, FpyType]
+) -> dict[str, FpyValue | UnusableName]:
+    """Return the contents of the `ids` builtin module for the loaded
+    dictionary *d*, by name in `ids`: each identifier as a constant of its
+    identifier type, or as an UnusableName if it is not a value of that
+    type."""
+    identifiers: dict[str, FpyValue | UnusableName] = {}
+    # (name in `ids`, the dictionary's type for the identifiers, the type if
+    # the dictionary does not define that one, identifiers by name)
+    for kind, type_name, default_type, ids_by_name in (
+        ("cmd", "FwOpcodeType", U32, _ids_by_name(d["cmd_name_dict"], "opcode")),
+        ("tlm", "FwChanIdType", U32, _ids_by_name(d["ch_name_dict"], "ch_id")),
+        ("prm", "FwPrmIdType", U32, _ids_by_name(d["prm_name_dict"], "prm_id")),
+        ("event", "FwEventIdType", U32, d["event_ids"]),
+        ("record", "FwDpIdType", U32, d["record_ids"]),
+        ("container", "FwDpIdType", U32, d["container_ids"]),
+        ("packet", "FwTlmPacketizeIdType", U16, d["packet_ids"]),
+    ):
+        typ = dict_type_name_dict.get(type_name, default_type)
+        for name, identifier in ids_by_name.items():
+            name_in_ids = f"{kind}.{name}"
+            if not typ.is_concrete_integer:
+                identifiers[name_in_ids] = UnusableName(
+                    f"'ids.{name_in_ids}' has no value: the dictionary's "
+                    f"{type_name} is not an integer type"
+                )
+                continue
+            min_value, max_value = typ.value_range()
+            if not min_value <= identifier <= max_value:
+                identifiers[name_in_ids] = UnusableName(
+                    f"'ids.{name_in_ids}' has no value: {identifier} is out "
+                    f"of range for the dictionary's {type_name} ({typ.name})"
+                )
+                continue
+            identifiers[name_in_ids] = FpyValue(typ, identifier)
+    return identifiers
+
+
+def _ids_by_name(name_dict: dict, id_attr: str) -> dict[str, int]:
+    """Return *id_attr* of each definition in *name_dict*, by name."""
+    return {
+        name: getattr(definition, id_attr) for name, definition in name_dict.items()
+    }
+
+
+def _name_group_table(
+    builtin_modules: dict[str, dict[str, Symbol]], builtins: dict[str, Symbol]
+) -> SymbolTable:
+    """Return the base scope's table for one name group.
+
+    *builtin_modules* maps the name of each builtin module that holds
+    dictionary symbols in the name group to those symbols by qualified name.
+    The table holds every one of their names (see merge_builtin_modules),
+    then *builtins*, then each builtin module, the later taking the place of
+    the earlier where their names meet."""
+    modules = {
+        name: create_symbol_table(symbols) for name, symbols in builtin_modules.items()
+    }
+    table = merge_symbol_tables(
+        create_symbol_table(builtins), merge_builtin_modules(modules)
+    )
+    for name in BUILTIN_MODULE_NAMES:
+        table[name] = modules.get(name, SymbolTable())
+    return table
+
+
 @lru_cache(maxsize=4)
 def _build_global_scopes(
     dictionary: str, default_time_base: str = DEFAULT_TIME_BASE
@@ -598,11 +695,8 @@ def _build_global_scopes(
     )
     _update_seq_args_from_dict(dict_type_name_dict)
 
-    # Build the full type dict: start from (now-validated) dictionary types,
-    # then layer on builtins and internal types.  Later entries win, so
-    # canonical replacements from _validate_and_replace_type are preserved.
-    type_name_dict: dict[str, FpyType] = {
-        **dict_type_name_dict,
+    # The types that exist whatever the dictionary defines.
+    builtin_type_name_dict: dict[str, FpyType] = {
         # Aliases: Fw.Time -> Fw.TimeValue, Fw.TimeInterval -> Fw.TimeIntervalValue
         "Fw.Time": TIME,
         "Fw.TimeInterval": TIME_INTERVAL,
@@ -613,15 +707,13 @@ def _build_global_scopes(
         LOG_SEVERITY.name: LOG_SEVERITY,
     }
 
-    # Collect enum constants from the final type dict (after builtins and
-    # canonical replacements are in place).
-    enum_const_name_dict: dict[str, FpyValue] = {}
-    for name, typ in type_name_dict.items():
-        if typ.kind == TypeKind.ENUM:
-            for enum_const_name in typ.enum_dict:
-                enum_const_name_dict[name + "." + enum_const_name] = FpyValue(
-                    typ, enum_const_name
-                )
+    # Build the full type dict: start from (now-validated) dictionary types,
+    # then layer on builtins and internal types.  Later entries win, so
+    # canonical replacements from _validate_and_replace_type are preserved.
+    type_name_dict: dict[str, FpyType] = {
+        **dict_type_name_dict,
+        **builtin_type_name_dict,
+    }
 
     # Populate per-member/per-element defaults on types before building ctors
     for typ in type_name_dict.values():
@@ -632,9 +724,7 @@ def _build_global_scopes(
     # inherit it too).
     TIME.member_defaults["timeBase"] = FpyValue(TIME_BASE, default_time_base)
 
-    # Build callable dict: commands, numeric casts, type constructors, macros
-    callable_name_dict: dict[str, CallableSymbol] = {}
-
+    cmd_callable_name_dict: dict[str, CallableSymbol] = {}
     for name, cmd in cmd_name_dict.items():
         args = [(arg_name, arg_type, None) for arg_name, _, arg_type in cmd.arguments]
         # Detect sequence-run commands by matching the 3-arg signature:
@@ -647,44 +737,58 @@ def _build_global_scopes(
         ):
             # Strip the SeqArgs param; user provides varargs instead
             fixed_args = args[:2]
-            callable_name_dict[name] = CommandSymbol(
+            cmd_callable_name_dict[name] = CommandSymbol(
                 cmd.name, CMD_RESPONSE, fixed_args, cmd, is_seq_run_with_args=True
             )
         else:
-            callable_name_dict[name] = CommandSymbol(cmd.name, CMD_RESPONSE, args, cmd)
+            cmd_callable_name_dict[name] = CommandSymbol(
+                cmd.name, CMD_RESPONSE, args, cmd
+            )
 
-    for typ in SPECIFIC_NUMERIC_TYPES:
-        callable_name_dict[typ.name] = CastSymbol(
-            typ.name, typ, [("value", I64, None)], typ
-        )
-
+    # A type's constructor is a builtin or a dictionary definition as its type is.
     type_ctors: dict[FpyType, TypeCtorSymbol] = {}
+    dict_ctor_name_dict: dict[str, CallableSymbol] = {}
+    builtin_ctor_name_dict: dict[str, CallableSymbol] = {}
     for name, typ in type_name_dict.items():
         ctor = _make_type_ctor(name, typ)
-        if ctor is not None:
-            callable_name_dict[name] = ctor
-            type_ctors[typ] = ctor
+        if ctor is None:
+            continue
+        type_ctors[typ] = ctor
+        if name in builtin_type_name_dict:
+            builtin_ctor_name_dict[name] = ctor
+        else:
+            dict_ctor_name_dict[name] = ctor
 
-    for macro_name, macro in MACROS.items():
-        callable_name_dict[macro_name] = macro
+    builtin_callable_name_dict: dict[str, CallableSymbol] = {
+        **{
+            typ.name: CastSymbol(typ.name, typ, [("value", I64, None)], typ)
+            for typ in SPECIFIC_NUMERIC_TYPES
+        },
+        **builtin_ctor_name_dict,
+        **MACROS,
+    }
 
-    # Build the 3 global scopes per SPEC:
-    # 1. global type scope - leaf nodes are types
-    type_scope = create_symbol_table(type_name_dict)
-    # 2. global callable scope - leaf nodes are callables
-    callable_scope = create_symbol_table(callable_name_dict)
-    # 3. global value scope - leaf nodes are values (tlm channels, parameters, enum constants, FPP constants)
-    fpp_constants = d["constants"]
-    values_scope = merge_symbol_tables(
-        create_symbol_table(ch_name_dict),
-        merge_symbol_tables(
-            create_symbol_table(prm_name_dict),
-            merge_symbol_tables(
-                create_symbol_table(enum_const_name_dict),
-                create_symbol_table(fpp_constants),
-            ),
-        ),
+    # Each name group's table, per SPEC "Builtin modules":
+    # 1. type group - leaf nodes are types
+    type_scope = _name_group_table(
+        {"dict": dict_type_name_dict}, builtin_type_name_dict
     )
+    # 2. callable group - leaf nodes are callables
+    callable_scope = _name_group_table(
+        {"cmd": cmd_callable_name_dict, "dict": dict_ctor_name_dict},
+        builtin_callable_name_dict,
+    )
+    # 3. value group - leaf nodes are values (tlm channels, parameters, enum
+    # constants, FPP constants, identifiers)
+    values_scope = _name_group_table(
+        {
+            "tlm": ch_name_dict,
+            "prm": prm_name_dict,
+            "dict": {**_enum_constants(dict_type_name_dict), **d["constants"]},
+        },
+        _enum_constants(builtin_type_name_dict),
+    )
+    values_scope["ids"] = create_symbol_table(_identifiers(d, dict_type_name_dict))
 
     return (type_scope, callable_scope, values_scope, type_name_dict, type_ctors)
 
@@ -733,7 +837,8 @@ def get_base_compile_state(
     # types in the type group; commands, casts, type constructors and macros in
     # the callable group (plus the builtin library functions once compiled); and
     # dictionary channels, params, enum constants, constants and `flags` in the
-    # value group. It is the parent of every sequence's scope -- the main
+    # value group; and the builtin modules in each. It is the parent of every
+    # sequence's scope -- the main
     # sequence's main_scope and every imported sequence's -- so those names
     # resolve up the parent chain for all of them, while each sequence's own
     # definitions live in its own child scope, isolated from the rest.

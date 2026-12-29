@@ -35,12 +35,15 @@ For each anonymous struct expression, if two of its members have the same name, 
 
 For each function definition statement:
 1. The function identifier I is the name of the function F.
-2. If I is already assigned in the enclosing scope S of the function definition statement, raise an error.
-3. I is assigned to F in S.
+2. If I is the name of a builtin module, raise an error.
+3. If I is already assigned in the enclosing scope S of the function definition statement, raise an error.
+4. I is assigned to F in S.
 
 # DefineVariables
 
 This is split into two phases. Both phases visit statements recursively in breadth-first order. The first phase starts from the global scope and visits all statements, except those in function bodies. The second phase visits only statements inside of function bodies.
+
+In each case below, if the identifier of the variable being created is the name of a builtin module, raise an error.
 
 For each statement:
 
@@ -149,6 +152,14 @@ For each constant definition C in the `constants` section of the dictionary:
 
 In each of these dictionary definitions, if n > 0, and the qualified identifier Q formed by I_0, ..., I_x for any x < n has not been seen before in this name group, then the definition is also considered a definition of module M in this name group, and Q is the name of M.
 
+Each of these dictionary definitions has a builtin module: `cmd` for a command, `tlm` for a telemetry channel, `prm` for a parameter, and `dict` for a type definition, its type constructor and enum constants, and a constant definition. The names above are names in that builtin module, so a dictionary definition with name I in builtin module B has the name B `.` I in the global scope.
+
+In each name group, I is also the name of the dictionary definition in the global scope itself, unless:
+1. I_0, ..., I_x for some x <= n is the name of a builtin module, or of a definition which is in the global scope whatever the dictionary defines. That name keeps its definition.
+2. I_0, ..., I_x for some x <= n is ambiguous: more than one builtin module has a definition of that name in this name group, and at least one of those definitions is not a module. That name is the name of an ambiguous definition.
+
+The builtin module `ids` has no dictionary definitions. It has a constant definition for each identifier in the dictionary, named K `.` I, where I is the name of the entry which has the identifier and K is `cmd`, `tlm`, `prm`, `event`, `record`, `container` or `packet`, for an entry of the `commands`, `telemetryChannels`, `parameters`, `events`, `records` or `containers` section or a packet of the `telemetryPacketSets` section respectively. The name of a packet is the `name` of its packet set, a period, and the `name` of the packet. An identifier which is not a value of its type has an ambiguous definition's place: resolving its name raises an error.
+
 # ResolveIdentifiers
 
 A qualified identifier is one of the following:
@@ -159,9 +170,9 @@ A qualified identifier is one of the following:
 To resolve a qualified identifier Q with a definition in name group N (i.e. associate Q with a definition):
 1. Let R be the leftmost identifier of Q (if Q is an identifier, R is Q; otherwise Q is of the form Q' `.` I and R is the leftmost identifier of Q').
 2. Resolve the identifier R in name group N (see below).
-3. If R could not be resolved, raise an error.
+3. If R could not be resolved, or refers to an ambiguous definition, raise an error.
 4. Walk the remaining identifiers of Q from leftmost to rightmost. For each Q_i `.` I_i where Q_i has been resolved:
-   1. If Q_i refers to a symbol which may contain sub definition, look up I_i within that symbol. If not found, raise an error. Otherwise, Q_i `.` I_i refers to the looked-up definition.
+   1. If Q_i refers to a symbol which may contain sub definition, look up I_i within that symbol. If not found, or if it is an ambiguous definition, raise an error. Otherwise, Q_i `.` I_i refers to the looked-up definition.
    2. Otherwise, Q_i refers to a definition which may not contain sub definitions, so no resolution is possible. However, it may still be a member access expression, so break out of this loop without an error.
    
 

@@ -274,6 +274,55 @@ def merge_symbol_tables(lhs: SymbolTable, rhs: SymbolTable) -> SymbolTable:
     return new
 
 
+BUILTIN_MODULE_NAMES = ("cmd", "tlm", "prm", "dict", "ids")
+"""the name of each builtin module. The base scope associates each with a
+module in every name group, and no definition may introduce one."""
+
+
+@dataclass
+class UnusableName:
+    """Stands in a symbol table for a name that refers to no one symbol. A
+    reference to the name is a compile error."""
+
+    reason: str
+    """the message of that compile error"""
+
+
+def merge_builtin_modules(modules: dict[str, SymbolTable]) -> SymbolTable:
+    """returns one table of every name held by *modules*, which maps each
+    builtin module's name to its table. A name only one of them holds keeps
+    its symbol. A name several hold is a module holding their merged contents
+    if it is a module in each, and otherwise an UnusableName: it is
+    ambiguous."""
+    return _merge_builtin_modules(modules, ())
+
+
+def _merge_builtin_modules(
+    modules: dict[str, SymbolTable], qualifier: tuple[str, ...]
+) -> SymbolTable:
+    merged = SymbolTable()
+    names = dict.fromkeys(name for table in modules.values() for name in table)
+    for name in names:
+        holders = {
+            module_name: table[name]
+            for module_name, table in modules.items()
+            if name in table
+        }
+        if len(holders) == 1:
+            (merged[name],) = holders.values()
+        elif all(is_instance_compat(sym, SymbolTable) for sym in holders.values()):
+            merged[name] = _merge_builtin_modules(holders, qualifier + (name,))
+        else:
+            qualified_name = ".".join(qualifier + (name,))
+            alternatives = " or ".join(
+                f"'{module_name}.{qualified_name}'" for module_name in holders
+            )
+            merged[name] = UnusableName(
+                f"'{qualified_name}' is ambiguous: write {alternatives}"
+            )
+    return merged
+
+
 def is_symbol_an_expr(symbol: "Symbol") -> bool:
     """return True if the symbol is a valid expr (can be evaluated)"""
     return is_instance_compat(
