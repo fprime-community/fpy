@@ -808,6 +808,8 @@ class BindImports:
         holding no definitions resides in no group, and associating it binds
         nothing. A name that is taken only in an enclosing (base) scope is
         shadowed rather than collided with: a warning, not an error."""
+        if state.err_if_builtin_module(name, node):
+            return
         groups = self._name_groups(definition)
         for ng in groups:
             existing = scope.get(ng, name)

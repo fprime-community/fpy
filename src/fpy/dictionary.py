@@ -359,6 +359,28 @@ def _parse_constants(
     return constants
 
 
+def _parse_identifiers(raw_entries: list[dict]) -> dict[str, int]:
+    """Parse the identifier of each event, record or container.
+
+    Returns:
+        dict mapping qualified name -> identifier.
+    """
+    return {entry["name"]: entry["id"] for entry in raw_entries}
+
+
+def _parse_packet_identifiers(raw_packet_sets: list[dict]) -> dict[str, int]:
+    """Parse the identifier of each telemetry packet.
+
+    Returns:
+        dict mapping "<packet set name>.<packet name>" -> identifier.
+    """
+    identifiers: dict[str, int] = {}
+    for packet_set in raw_packet_sets:
+        for packet in packet_set["members"]:
+            identifiers[f"{packet_set['name']}.{packet['name']}"] = packet["id"]
+    return identifiers
+
+
 @lru_cache(maxsize=4)
 def load_dictionary(dictionary_path: str) -> dict:
     """Load and parse a complete FPP JSON dictionary.
@@ -372,6 +394,11 @@ def load_dictionary(dictionary_path: str) -> dict:
         - 'prm_id_dict': dict[int, PrmDef] — parameters by ID
         - 'prm_name_dict': dict[str, PrmDef] — parameters by qualified name
         - 'constants': dict[str, object] — constants by qualifiedName
+        - 'event_ids': dict[str, int] — event identifiers by qualified name
+        - 'record_ids': dict[str, int] — record identifiers by qualified name
+        - 'container_ids': dict[str, int] — container identifiers by qualified name
+        - 'packet_ids': dict[str, int] — telemetry packet identifiers by
+          "<packet set name>.<packet name>"
         - 'metadata': dict — raw metadata
     """
     with open(dictionary_path, "r", encoding="utf-8") as f:
@@ -394,5 +421,9 @@ def load_dictionary(dictionary_path: str) -> dict:
         "prm_id_dict": prm_id_dict,
         "prm_name_dict": prm_name_dict,
         "constants": constants,
+        "event_ids": _parse_identifiers(raw.get("events", [])),
+        "record_ids": _parse_identifiers(raw.get("records", [])),
+        "container_ids": _parse_identifiers(raw.get("containers", [])),
+        "packet_ids": _parse_packet_identifiers(raw.get("telemetryPacketSets", [])),
         "metadata": raw.get("metadata", {}),
     }

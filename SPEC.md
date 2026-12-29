@@ -163,6 +163,59 @@ The list of definitions is:
 * [Function definitions](#function-definition)
 * Directory and sequence definitions, associated with names by [import statements](#imports)
 
+## Builtin modules
+
+A **builtin module** is a [module](#modules) which the global scope maps a name to in every [name group](#name-groups).
+
+The list of builtin modules is:
+* `cmd`, which contains the [commands](#commands).
+* `tlm`, which contains the telemetry channels.
+* `prm`, which contains the parameters.
+* `dict`, which contains the [dictionary types](#dictionary-types), their [constructors](#constructors) and [enum constants](#enums), and the constants defined in the F-Prime dictionary.
+* `ids`, which contains the [identifiers](#identifiers).
+
+Introducing the name of a builtin module into a scope, by a [definition](#definitions) or by an [import statement](#imports), raises an error.
+
+> So the name of a builtin module refers to that builtin module everywhere in the source code.
+
+### Dictionary names
+
+A **dictionary symbol** is a symbol contained in `cmd`, `tlm`, `prm` or `dict`.
+
+The **dictionary name** of a dictionary symbol is its fully-qualified name in the F-Prime dictionary. The dictionary name of a constructor is that of its type, and the dictionary name of an enum constant is that of its type, followed by a `.`, followed by the name of the constant.
+
+The builtin module which contains a dictionary symbol maps the dictionary name of the symbol to it.
+
+> For instance, the telemetry channel with dictionary name `CdhCore.cmdDisp.CommandsDispatched` is `tlm.CdhCore.cmdDisp.CommandsDispatched`.
+
+A qualified name is **ambiguous** in a name group if more than one of `cmd`, `tlm`, `prm` and `dict` map it in that name group, and they do not all map it to a module.
+
+The global scope also maps each dictionary name to its dictionary symbol, as if `cmd`, `tlm`, `prm` and `dict` were a single module, with two exceptions:
+* A name of a builtin module, or of a symbol which is in the global scope whatever the F-Prime dictionary defines, is mapped to that module or symbol instead.
+* An ambiguous name is not mapped to a symbol. Resolving it raises an error.
+
+> So a dictionary symbol may be referred to by its dictionary name alone, as in `CdhCore.cmdDisp.CommandsDispatched`, unless the F-Prime dictionary gives that name to more than one thing. It may always be referred to through its builtin module.
+
+### Identifiers
+
+`ids` contains a module for each kind of identifier in the F-Prime dictionary:
+
+| Module | Contains | Type |
+| --- | --- | --- |
+| `ids.cmd` | The opcode of each command | `FwOpcodeType` |
+| `ids.tlm` | The identifier of each telemetry channel | `FwChanIdType` |
+| `ids.prm` | The identifier of each parameter | `FwPrmIdType` |
+| `ids.event` | The identifier of each event | `FwEventIdType` |
+| `ids.record` | The identifier of each data product record | `FwDpIdType` |
+| `ids.container` | The identifier of each data product container | `FwDpIdType` |
+| `ids.packet` | The identifier of each telemetry packet | `FwTlmPacketizeIdType` |
+
+Each module maps the fully-qualified name, in the F-Prime dictionary, of each thing with an identifier of its kind to a constant with the value of that identifier. For a telemetry packet, this name is the name of its telemetry packet set, followed by a `.`, followed by the name of the packet.
+
+The type of the constant is the type listed, as defined in the F-Prime dictionary. If the F-Prime dictionary does not define it, `FwTlmPacketizeIdType` is `U16`, and each other type is `U32`.
+
+If an identifier is not a value of its type, resolving its name raises an error.
+
 # Variables
 
 A **variable** is a symbol with a static [type](#types) and a dynamic, mutable [value](#values).
@@ -763,6 +816,8 @@ An import statement associates one or more qualified names with definitions in t
 
 Associating a name with a definition it is already associated with changes nothing. Associating a name with a definition different from the one it is associated with is an error.
 
+Associating the name of a [builtin module](#builtin-modules) with a definition is an error.
+
 The **imported sequence definition** is the sequence definition the import statement's import path refers to; the **imported sequence** is its sequence.
 
 For an import-star statement:
@@ -799,9 +854,9 @@ A **command** is a callable with an associated F-Prime command.
 
 All F-Prime commands in the dictionary have a corresponding Fpy command.
 
-All Fpy commands are [globally-scoped](#scopes).
+All Fpy commands are contained in the [builtin module](#builtin-modules) `cmd`.
 
-The fully-qualified name of an Fpy command is the same as the corresponding F-Prime command.
+The [dictionary name](#dictionary-names) of an Fpy command is the fully-qualified name of the corresponding F-Prime command.
 
 The parameter names and types of an Fpy command are the same as the corresponding F-Prime command.
 
@@ -1062,7 +1117,7 @@ The **field base** of a field is the first non-field parent of a field.
 
 ## Populating dictionary types
 
-For each type `T` with fully-qualified name `F.Q.N` encountered in the F-Prime dictionary, that type will be present in the global scope with the same fully-qualified name.
+For each type `T` with fully-qualified name `F.Q.N` encountered in the F-Prime dictionary, that type will be contained in the [builtin module](#builtin-modules) `dict` with the [dictionary name](#dictionary-names) `F.Q.N`.
 
 ## Type conversion
 

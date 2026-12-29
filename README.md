@@ -240,7 +240,52 @@ prm_3: U8 = Ref.sendBuffComp.parameter3
 
 A significant limitation of this is that it will only return the value most recently saved to the parameter database. This means you must command `_PRM_SAVE` before the sequence will see the new value.
 
-> Note:  If a telemetry channel and parameter have the same fully-qualified name, the fully-qualified name will get the value of the telemetry channel
+## Builtin Modules
+
+Everything Fpy takes from the F Prime dictionary has a full name that begins with a builtin module:
+
+| Module | Contents |
+| --- | --- |
+| `cmd` | commands |
+| `tlm` | telemetry channels |
+| `prm` | parameters |
+| `dict` | types, their constructors and enum constants, and constants |
+| `ids` | identifiers (see [Getting Identifiers](#getting-identifiers)) |
+
+```py
+cmd.CdhCore.cmdDisp.CMD_NO_OP()
+cmds_dispatched: U32 = tlm.CdhCore.cmdDisp.CommandsDispatched
+prm_3: U8 = prm.Ref.sendBuffComp.parameter3
+enum_var: dict.Fw.Success = dict.Fw.Success.SUCCESS
+```
+
+You can leave `cmd`, `tlm`, `prm` and `dict` off, as the rest of this guide does, unless the dictionary gives one name to more than one thing. F Prime allows that: a telemetry channel and a parameter of one component may share a name, for instance. The short name is then a compile error, which lists the full names to choose from:
+```
+'Ref.comp.Mode' is ambiguous: write 'tlm.Ref.comp.Mode' or 'prm.Ref.comp.Mode'
+```
+
+You can't define a variable or function named `cmd`, `tlm`, `prm`, `dict` or `ids`, or import anything under one of those names.
+
+## Getting Identifiers
+
+`ids` has the numeric identifier of everything in the dictionary that has one:
+
+| Name | Identifier of | Type |
+| --- | --- | --- |
+| `ids.cmd.<command>` | a command (its opcode) | `FwOpcodeType` |
+| `ids.tlm.<channel>` | a telemetry channel | `FwChanIdType` |
+| `ids.prm.<parameter>` | a parameter | `FwPrmIdType` |
+| `ids.event.<event>` | an event | `FwEventIdType` |
+| `ids.record.<record>` | a data product record | `FwDpIdType` |
+| `ids.container.<container>` | a data product container | `FwDpIdType` |
+| `ids.packet.<packet set>.<packet>` | a telemetry packet | `FwTlmPacketizeIdType` |
+
+```py
+# stop one event from being sent
+CdhCore.events.SET_ID_FILTER(ids.event.Ref.dpDemo.ColorSelected, Svc.EventManager.Enabled.ENABLED)
+
+no_op_opcode: FwOpcodeType = ids.cmd.CdhCore.cmdDisp.CMD_NO_OP
+```
 
 ## Conditionals
 Fpy supports comparison operators:

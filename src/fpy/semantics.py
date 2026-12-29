@@ -64,6 +64,7 @@ from fpy.symbols import (
     Scope,
     Symbol,
     TypeCtorSymbol,
+    UnusableName,
     VariableSymbol,
     is_symbol_an_expr,
 )
@@ -289,6 +290,9 @@ class DefineFunctions(TopDownVisitor):
         # Functions go in their node's enclosing scope's callable group.
         scope = state.enclosing_scope[node]
 
+        if state.err_if_builtin_module(node.name.name, node.name):
+            return
+
         # get(), not lookup(): a name already in THIS scope's callable group is a
         # conflict
         if scope.get(NameGroup.CALLABLE, node.name.name) is not None:
@@ -355,6 +359,9 @@ class DefineVariables(TopDownVisitor):
         # only definitions and imports (no top-level statements) and may not take
         # sequence arguments, so their root scope never gains a variable.
         is_root = scope is state.main_scope
+
+        if state.err_if_builtin_module(sym.name, sym.declaration):
+            return
 
         # get(), not lookup(): a name already in THIS scope's value group is a
         # same-scope redeclaration
@@ -631,6 +638,9 @@ class ResolveQualifiedIdentifiers(TopDownVisitor):
         if resolved is None:
             state.err(f"Unknown {ng.value} '{node.name}'", node)
             return
+        if is_instance_compat(resolved, UnusableName):
+            state.err(resolved.reason, node)
+            return
         state.resolved_symbols[node] = resolved
 
         # Walk back down the getattr chain (innermost first) resolving each.
@@ -646,6 +656,9 @@ class ResolveQualifiedIdentifiers(TopDownVisitor):
             attr_sym = self.get_sub_definition(parent_sym, getattr_node.attr)
             if attr_sym is None:
                 state.err("Unknown name", getattr_node)
+                return
+            if is_instance_compat(attr_sym, UnusableName):
+                state.err(attr_sym.reason, getattr_node)
                 return
             state.resolved_symbols[getattr_node] = attr_sym
 
